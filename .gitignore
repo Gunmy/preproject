@@ -1,0 +1,21 @@
+# Only these are tracked: the notebooks (without their figures), the
+# source files, requirements.txt, the README and this file.
+# Everything else at the top level is ignored: data (downloaded by
+# hand, see README.md), .venv, checkpoints, experiments, archive,
+# .vscode, pyproject.toml, caches.
+/*
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/src/
+!/notebooks/
+
+# Inside the tracked folders
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+/notebooks/**/figures/
+
+# OS
+.DS_Store
+Thumbs.db
