@@ -6,19 +6,15 @@ training loop, not here.
 
 save_run() writes a run's description and results to experiments/.
 plot_forecasts() compares several models on one window.
-sample_forecasts() keeps a few windows with every model's forecast for
-the website.
 """
 
 import json
-import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-import torch
 from torch.utils.data import DataLoader
 
 from src.data import PROJECT_ROOT
@@ -143,7 +139,7 @@ def save_run(name: str, **parts) -> Path:
     run = {"name": name, "time": now.isoformat(timespec="seconds"), **parts}
     # compact: with indent every number gets its own line, and the
     # runs hold millions of numbers. NaN (a missing target) is
-    # written as null, since JSON has no NaN and the website would choke.
+    # written as null, since JSON has no NaN.
     path.write_text(json.dumps(without_nan(run), separators=(",", ":")))
     return path
 
@@ -157,59 +153,6 @@ def without_nan(obj):
     if isinstance(obj, float) and obj != obj:
         return None
     return obj
-
-
-def sample_forecasts(
-    models: dict[str, ForecastModel],
-    loader: DataLoader,
-    indices: list[int],
-    unscale: Callable[[np.ndarray], np.ndarray],
-) -> list[dict]:
-    """A few windows with every model's forecast of them, in original
-    units, for the website. Each forecast is timed on its own.
-
-    Parameters
-    ----------
-    models : {name: fitted model}
-    loader : DataLoader whose dataset holds the windows
-    indices : which windows of that dataset
-    unscale : data.unscale
-
-    Returns
-    -------
-    list of dicts ready for json.dump, one per index:
-        {"index": int,
-         "x": observed window, (lookback, n_vars) nested lists,
-         "y": true future, (horizon, n_vars),
-         "predictions": {name: {"y": (horizon, n_vars),
-                                "seconds": time of this one forecast}}}
-    """
-    samples = []
-    for index in indices:
-        x, t, y = loader.dataset[index]
-        predictions = {}
-        for name, model in models.items():
-            model.eval()
-            start = time.perf_counter()
-            with torch.no_grad():
-                pred = model(
-                    x[None].to(model.device), t[None].to(model.device)
-                )
-            pred = unscale(pred[0])
-            seconds = time.perf_counter() - start
-            predictions[name] = {
-                "y": pred.tolist(),
-                "seconds": round(seconds, 6),
-            }
-        samples.append(
-            {
-                "index": index,
-                "x": unscale(x).tolist(),
-                "y": unscale(y).tolist(),
-                "predictions": predictions,
-            }
-        )
-    return samples
 
 
 def plot_forecasts(

@@ -76,8 +76,10 @@ class ForecastModel(torch.nn.Module):
         Weights are re-initialised from the seed first, so calling fit
         twice with the same seed gives the same model. Training stops
         when the validation loss has not reached a new best for
-        `patience` epochs, and the best weights are restored. Uses the
-        GPU if there is one.
+        `patience` epochs, and the best weights are restored. A fit that
+        diverges (a loss that is not finite) stops at that epoch; if it
+        never had a finite validation loss, the initial weights are
+        restored. Uses the GPU if there is one.
 
         Parameters
         ----------
@@ -116,7 +118,10 @@ class ForecastModel(torch.nn.Module):
         )
         loss_fn = masked_mse
         history = []
-        best_loss, best_state, best_epoch = math.inf, None, 0
+        # until an epoch gives a finite validation loss, the initial
+        # weights are the ones to restore
+        best_loss, best_epoch = math.inf, 0
+        best_state = copy.deepcopy(self.state_dict())
 
         for epoch in range(1, epochs + 1):
             self.train()
@@ -146,6 +151,8 @@ class ForecastModel(torch.nn.Module):
                 best_state = copy.deepcopy(self.state_dict())
             elif epoch - best_epoch >= patience:
                 break
+            if not math.isfinite(val_loss):
+                break  # diverged: the weights cannot recover
 
         self.load_state_dict(best_state)
         self.history = history

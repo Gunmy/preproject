@@ -9,9 +9,10 @@ Plasticity 201 (2026) 104689. Code: https://github.com/QibangLiu/SNOT
 
 The attention blocks, the NeRF-style positional encoding and the
 sinusoidal encoding are copied from that repository. The authors'
-full-size branch (a fixed 256/128/128/256 GRU stack) is not here; the
-notebooks use MiniAttentionBranch from src.s_not_mini, the same design
-with one GRU of a chosen width. What changed to fit our protocol:
+full-size branch (one to four GRUs of the fixed widths 256, 128, 128
+and 256) is not here; the notebooks use MiniAttentionBranch from
+src.s_not_mini, the same design with their two-GRU stack at a chosen
+width. What changed to fit our protocol:
 
 - the three parts are separate modules for DeepONet(branch, trunk,
   combine) in src.deeponet, so the trunk no longer owns the branch,

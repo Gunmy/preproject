@@ -625,8 +625,9 @@ class USHCN(ForecastData):
     in every year (`densest_box`), so the only choice is how large an
     area the branch sees. An element is "reported" by a
     station when it has a value on at least `threshold` of the days;
-    its holes are filled (temperatures by linear interpolation,
-    precipitation and snowfall by zero, snow depth carried forward).
+    its holes are filled from the past only, so that no input uses a
+    later day (temperatures and snow depth carried forward,
+    precipitation and snowfall by zero).
     Below the threshold the element is unreported: its values stay NaN
     where there is none and are kept where there is one, as partial
     ground truth. load() returns (1, n_days, n_stations * 5), columns
@@ -635,8 +636,10 @@ class USHCN(ForecastData):
     x carries every station's five elements, zero where not observed,
     followed by one observed flag per station and element, so
     n_inputs = 2 * n_vars; with `season` two more channels follow, the
-    sine and cosine of each input day's day of the year. y keeps NaN
-    where there is no value. t has two columns: k / horizon as
+    sine and cosine of each input day's day of the year. y holds
+    measured values only: NaN where there is no value and where a hole
+    was filled, so a filled value is an input but never a target. t has
+    two columns: k / horizon as
     everywhere, and the target's day of the year in [0, 1] for the
     climatology baseline and the station trunk. Scaling is per element,
     shared by all stations.
@@ -675,6 +678,9 @@ class USHCN(ForecastData):
         self.hidden = hidden
         self.hidden_stations: pd.DataFrame | None = None
         self.hidden_values: np.ndarray | None = None  # (n_days, n_hidden*5)
+        # the values load() filled in, of the kept and the hidden stations
+        self.filled: np.ndarray | None = None  # (n_days, n_vars) bool
+        self.hidden_filled: np.ndarray | None = None
         self.years, self.split_years = years, split
         self.box, self.threshold = box, threshold
         self.size, self.season = size, season
@@ -794,18 +800,22 @@ class USHCN(ForecastData):
         n_days, n_stations, _ = values.shape
         coverage = 1 - np.isnan(values).mean(axis=0)  # (n_stations, 5)
         self.reported = coverage >= self.threshold
+        missing = np.isnan(values)  # before the holes are filled
         for i in range(n_stations):
             frame = pd.DataFrame(values[:, i], columns=ELEMENTS)
             for k, element in enumerate(ELEMENTS):
                 if not self.reported[i, k]:
                     continue
                 if element in ("tmax", "tmin"):
-                    filled = frame[element].interpolate(limit_direction="both")
+                    # the last measured value; a hole before the first
+                    # value of the series takes that first value
+                    filled = frame[element].ffill().bfill()
                 elif element == "snwd":
                     filled = frame[element].ffill().fillna(0.0)
                 else:
                     filled = frame[element].fillna(0.0)
                 values[:, i, k] = filled.to_numpy()
+        filled = missing & ~np.isnan(values)
         stations["n_reported"] = self.reported.sum(axis=1)
         if self.hidden is not None:
             hide = self.hidden.hidden(
@@ -813,9 +823,12 @@ class USHCN(ForecastData):
             )
             self.hidden_stations = stations[hide].reset_index(drop=True)
             self.hidden_values = values[:, hide].reshape(n_days, -1)
-            values, self.reported = values[:, ~hide], self.reported[~hide]
+            self.hidden_filled = filled[:, hide].reshape(n_days, -1)
+            values, filled = values[:, ~hide], filled[:, ~hide]
+            self.reported = self.reported[~hide]
             stations = stations[~hide].reset_index(drop=True)
             n_stations = len(stations)
+        self.filled = filled.reshape(n_days, -1)
         self.observed = self.reported.copy()
         self.stations = stations
         self.var_names = [
@@ -962,16 +975,25 @@ class USHCN(ForecastData):
     def hidden_targets(self, part: str) -> np.ndarray:
         """The true values at the hidden stations for every window of
         "train", "val" or "test": (n_windows, horizon, n_hidden * 5),
-        scaled like y, NaN where there is no value. Call after
-        loaders()."""
-        parts = dict(
-            zip(("train", "val", "test"), self.split(self.hidden_values[None]))
-        )
+        scaled like y, NaN where there is no value or the value was
+        filled in. Call after loaders()."""
+        names = ("train", "val", "test")
+        parts = dict(zip(names, self.split(self.hidden_values[None])))
+        filled = dict(zip(names, self.split(self.hidden_filled[None])))
         n_hidden = len(self.hidden_stations)
         mean = np.tile(self.mean[: len(ELEMENTS)], n_hidden)
         std = np.tile(self.std[: len(ELEMENTS)], n_hidden)
         scaled = ((parts[part] - mean) / std).astype(np.float32)
-        return ForecastData.windows(self, scaled)[1]
+        y = ForecastData.windows(self, scaled)[1]
+        return self.measured_only(y, filled[part])
+
+    def measured_only(self, y: np.ndarray, filled: np.ndarray) -> np.ndarray:
+        """The targets with NaN where the value was filled in by load(),
+        so that only measured values are scored and trained on.
+        y (n_windows, horizon, n) of one split part, filled (1, n_days,
+        n) bool of the same part."""
+        mask = ForecastData.windows(self, filled.astype(np.float32))[1] > 0
+        return np.where(mask, np.nan, y).astype(np.float32)
 
     def split(self, series: np.ndarray):
         """By year: training up to the first validation year, then
@@ -1048,15 +1070,17 @@ class USHCN(ForecastData):
 
     def loaders(self, batch_size: int):
         train, val, test = self.split(self.load())
+        filled = self.split(self.filled[None])
         self.n_vars = train.shape[2]
         self.fit_scaler(train)
         out = []
-        for part, name, shuffle in (
-            (train, "train", True),
-            (val, "val", False),
-            (test, "test", False),
+        for part, was_filled, name, shuffle in (
+            (train, filled[0], "train", True),
+            (val, filled[1], "val", False),
+            (test, filled[2], "test", False),
         ):
             x, y = self.windows(self.scale(part))
+            y = self.measured_only(y, was_filled)
             dates = self.window_dates(name)
             if self.season:
                 x = np.concatenate([x, self.season_channels(dates)], -1)
