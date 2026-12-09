@@ -641,7 +641,7 @@ class USHCN(ForecastData):
     was filled, so a filled value is an input but never a target. t has
     two columns: k / horizon as
     everywhere, and the target's day of the year in [0, 1] for the
-    climatology baseline and the station trunk. Scaling is per element,
+    station trunk. Scaling is per element,
     shared by all stations.
 
     Parameters
